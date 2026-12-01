@@ -6538,7 +6538,7 @@ document.getElementById("receiptForm").addEventListener("submit", (e) => {
     document.getElementById("recVoucherNo").value = getNextAutoVoucherNo(ds, "receipt");
     renderAll();
     showToast(`تم حفظ وصل الاستلام (${voucherNo}) وإضافته تلقائياً إلى وضعية الوصولات القديمة`);
-    window.__lastLocalChange = Date.now();
+    window.__lastLocalChange = Date.now(); window.__neonHasUnpushedChange = true;
     if (typeof saveStateToSupabase === 'function') saveStateToSupabase(false);
   });
 
@@ -6574,7 +6574,7 @@ document.getElementById("receiptForm").addEventListener("submit", (e) => {
     try{ if (window.oldSelectedVouchers) window.oldSelectedVouchers.delete('receipt|' + vNo); }catch(e){}
     renderAll();
     if (typeof saveAppState === 'function') saveAppState();
-    window.__lastLocalChange = Date.now();
+    window.__lastLocalChange = Date.now(); window.__neonHasUnpushedChange = true;
     if (typeof saveStateToSupabase === 'function') saveStateToSupabase(false);
     showToast("تم حذف وصل الاستلام كاملاً وتحديث سجل المواد");
   };
@@ -6749,7 +6749,7 @@ document.getElementById("receiptForm").addEventListener("submit", (e) => {
     document.getElementById("issVoucherNo").value = getNextAutoVoucherNo(ds, "issue");
     renderAll();
     showToast(`تم إصدار وصل الخروج (${voucherNo}) وإضافته تلقائياً إلى وضعية الوصولات القديمة`);
-    window.__lastLocalChange = Date.now();
+    window.__lastLocalChange = Date.now(); window.__neonHasUnpushedChange = true;
     if (typeof saveStateToSupabase === 'function') saveStateToSupabase(false);
   });
 
@@ -6805,7 +6805,7 @@ document.getElementById("receiptForm").addEventListener("submit", (e) => {
     try{ if (window.oldSelectedVouchers) window.oldSelectedVouchers.delete('issue|' + vNo); }catch(e){}
     renderAll();
     if (typeof saveAppState === 'function') saveAppState();
-    window.__lastLocalChange = Date.now();
+    window.__lastLocalChange = Date.now(); window.__neonHasUnpushedChange = true;
     if (typeof saveStateToSupabase === 'function') saveStateToSupabase(false);
     showToast("تم حذف وصل الخروج كاملاً وإرجاع الكمية إلى سجل المواد");
   };
@@ -7032,7 +7032,7 @@ function collectVoucherItemsGroup(ds, record) {
     try{ if (window.oldSelectedVouchers) { window.oldSelectedVouchers.delete('old|' + vNo); window.oldSelectedVouchers.delete('receipt|' + vNo); window.oldSelectedVouchers.delete('issue|' + vNo); } }catch(e){}
     renderAll();
     if (typeof saveAppState === 'function') saveAppState();
-    window.__lastLocalChange = Date.now();
+    window.__lastLocalChange = Date.now(); window.__neonHasUnpushedChange = true;
     if (typeof saveStateToSupabase === 'function') saveStateToSupabase(false);
     showToast("تم حذف الوصل القديم كاملاً");
   };
@@ -8816,8 +8816,10 @@ function collectVoucherItemsGroup(ds, record) {
 
   async function loadStateFromSupabase() {
     if (!neonSql) return;
-    if (window.__neonPushInFlight || window.__neonPushQueued || window.__neonPushPending) return; // دفع جارٍ: التحميل الآن سيعيد نسخة قديمة
-    if (window.__lastLocalChange && Date.now() - window.__lastLocalChange < 120000) return; // تغيير محلي حديث (حذف/اضافة): لا تكتب فوقه بنسخة قديمة من Neon
+    if (window.__neonPushInFlight || window.__neonPushQueued || window.__neonPushPending) return;
+    if (window.__neonPullInFlight) return;
+    if (window.__neonHasUnpushedChange) return; // تغيير محلي لم يُدفع بعد: لا تكتب فوقه أبدا
+    if (window.__lastLocalChange && Date.now() - window.__lastLocalChange < 5000) return; // كان 120000: كان يحجب الجلب دقيقتين بعد كل حفظ
     const syncInd = document.getElementById("dbSyncIndicator");
     if (syncInd) syncInd.textContent = "حالة المزامنة: جاري التحميل من Neon...";
 
@@ -8829,6 +8831,10 @@ function collectVoucherItemsGroup(ds, record) {
       const data = rows && rows[0];
       if (data && data.state_json && data.state_json.yearsData) {
         const saved = data.state_json;
+        // FIX: لا تقبل نسخة أقدم أو مساوية — كانت هذه الدالة تكتب فوق المحلي حتى لو كان Neon أقدم
+        var _remoteSeq2 = Number(saved.__pushSeq || 0) || 0;
+        if (_remoteSeq2 <= (window.__neonPushSeq || 0)) return;
+        window.__neonHasUnpushedChange = false;
         ["orgName", "authorityName", "orgAddress", "financialManagerName", "directorName", "storekeeperName", "activeYear", "viewingYear", "isRestoredEditing"].forEach((k) => {
           if (saved[k] !== undefined) state[k] = saved[k];
         });
@@ -8895,6 +8901,7 @@ function collectVoucherItemsGroup(ds, record) {
       if (syncInd) syncInd.textContent = "حالة المزامنة: محفوظ في Neon ✓";
       if (showNotification) showToast("تمت مزامنة البيانات وحفظها في Neon بنجاح");
     } catch (error) {
+      window.__neonHasUnpushedChange = true; // فشل الدفع: التغيير ما زال غير مدفوع، لا يجوز لأي جلب أن يمسحه
       const syncInd = document.getElementById("dbSyncIndicator");
       if (syncInd) syncInd.textContent = "خطأ في المزامنة: " + error.message;
       if (showNotification) showToast("فشلت المزامنة مع Neon: " + error.message);
@@ -12043,11 +12050,15 @@ function collectVoucherItemsGroup(ds, record) {
   // جلب حقيقي من Neon يتجاوز حارس الـ 120 ثانية (ذاك الحارس كان يمنع الجلب بعد أي تغيير محلي)
   // القاعدة: لا نجلب إلا إذا كانت نسخة Neon أحدث ( __pushSeq أكبر ) ولا يوجد دفع جارٍ
   async function pullFromNeon(force){
+    if (window.__neonPullInFlight) return false;
+    window.__neonPullInFlight = true;
     try{
       if(!window.neonSql && typeof neonSql !== 'undefined' && neonSql) window.neonSql = neonSql;
       var sql = window.neonSql || (typeof neonSql !== 'undefined' ? neonSql : null);
       if(!sql){ showToast && showToast('Neon غير مربوط في هذا الجهاز — أدخل رابط الاتصال في الإعدادات'); return false; }
-      if(window.__neonPushInFlight || window.__neonPushQueued){ if(!force) return false; }
+      if(window.__neonPushInFlight || window.__neonPushQueued){ return false; }
+      // FIX: حتى الجلب القسري بالزر لا يمسح تغييرا محليا لم يُدفع بعد — كان هذا يعيد الوصل المحذوف
+      if(window.__neonHasUnpushedChange){ if(force) showToast && showToast('عندك تغيير لم يُدفع بعد — انتظر ثانية ثم أعد الجلب'); setTimeout(function(){ pullFromNeon(false); }, 6000); return false; }
       // لا نمسح تغييرا محليا لم يُدفع بعد: إذا كان هناك تغيير خلال آخر 5 ثوانٍ فقط نؤجّل، لا نلغي
       if(!force && window.__neonHasUnpushedChange){ setTimeout(function(){ pullFromNeon(false); }, 6000); return false; }
       if(!force && window.__lastLocalChange && Date.now() - window.__lastLocalChange < 5000){ setTimeout(function(){ pullFromNeon(false); }, 6000); return false; }
@@ -12075,6 +12086,7 @@ function collectVoucherItemsGroup(ds, record) {
       if(typeof refreshNeonStatusButtons === 'function') refreshNeonStatusButtons();
       return true;
     }catch(e){ console.warn('pullFromNeon', e); showToast && showToast('تعذّر الجلب من Neon: ' + e.message); return false; }
+    finally{ window.__neonPullInFlight = false; }
   }
   window.pullFromNeon = pullFromNeon;
   window.forcePullFromNeon = function(){ return pullFromNeon(true); };
@@ -12121,7 +12133,7 @@ function collectVoucherItemsGroup(ds, record) {
   async function autoPullTick(){
     if(!window.__autoPullEnabled) return;
     if(document.hidden) return;
-    if(window.__neonPushInFlight) return;
+    if(window.__neonPushInFlight || window.__neonPullInFlight) return;
     try{
       var sql = window.neonSql || (typeof neonSql !== 'undefined' ? neonSql : null);
       if(!sql) return;
